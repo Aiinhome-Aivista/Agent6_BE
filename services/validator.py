@@ -1,5 +1,6 @@
 import os
 import json
+import time
 
 class DocumentValidator:
     """
@@ -50,13 +51,31 @@ Return STRICT JSON format:
             if os.getenv("MISTRAL_MODE", "Local") == "Local":
                 kwargs["endpoint"] = os.getenv("MISTRAL_LOCAL_URL")
             client = MistralClient(**kwargs)
+            t0 = time.time()
             response = client.chat(
                 model=MISTRAL_MODEL,
                 messages=[ChatMessage(role="user", content=prompt)],
                 response_format={"type": "json_object"},
                 temperature=0.1
             )
+            latency = time.time() - t0
             
+            # Log & Track Tokens
+            try:
+                if hasattr(response, "usage") and response.usage:
+                    from utils.llm_tracker import llm_tracker
+                    llm_tracker.record_call(
+                        stage_name="Agent 2: Document Intake Validator",
+                        model=MISTRAL_MODEL,
+                        prompt_tokens=response.usage.prompt_tokens,
+                        completion_tokens=response.usage.completion_tokens,
+                        total_tokens=response.usage.total_tokens,
+                        latency_seconds=latency,
+                        notes=f"App Type: {application_type}"
+                    )
+            except Exception as track_err:
+                print(f"[Tracker Error] {track_err}")
+
             reply = response.choices[0].message.content.strip()
             
             # Clean JSON markdown blocks if any

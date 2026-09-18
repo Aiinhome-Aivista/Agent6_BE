@@ -68,12 +68,13 @@ class GraphRagPipeline:
             print(f"[ArangoDB Init Error] Failed to connect/initialize ArangoDB: {e}")
             return None
 
-    async def call_llm_api(self, prompt: str) -> str:
+    async def call_llm_api(self, prompt: str, stage_name: str = "GraphRAG LLM Call", case_id: int = None, notes: str = "") -> str:
         """Helper to call Mistral AI following risk_engine's exact paradigm."""
         if not MISTRAL_API_KEY or MISTRAL_API_KEY == "your_mistral_key_here":
             return "{}"
             
         try:
+            import time
             from mistralai.client import MistralClient
             from mistralai.models.chat_completion import ChatMessage
             
@@ -81,12 +82,32 @@ class GraphRagPipeline:
             if os.getenv("MISTRAL_MODE", "Local") == "Local":
                 kwargs["endpoint"] = os.getenv("MISTRAL_LOCAL_URL")
             client = MistralClient(**kwargs)
+            t0 = time.time()
             response = client.chat(
                 model=MISTRAL_MODEL,
                 messages=[ChatMessage(role="user", content=prompt)],
                 response_format={"type": "json_object"} if "json" in prompt.lower() else None,
                 temperature=0.1
             )
+            latency = time.time() - t0
+
+            # Log & Track Tokens
+            try:
+                if hasattr(response, "usage") and response.usage:
+                    from utils.llm_tracker import llm_tracker
+                    llm_tracker.record_call(
+                        stage_name=stage_name,
+                        model=MISTRAL_MODEL,
+                        prompt_tokens=response.usage.prompt_tokens,
+                        completion_tokens=response.usage.completion_tokens,
+                        total_tokens=response.usage.total_tokens,
+                        latency_seconds=latency,
+                        case_id=case_id,
+                        notes=notes
+                    )
+            except Exception as track_err:
+                print(f"[Tracker Error] {track_err}")
+
             return response.choices[0].message.content
         except Exception as e:
             print(f"[GraphRag LLM Error] {e}")
@@ -116,7 +137,7 @@ If the document is an Identity Proof (like Aadhaar or PAN) or a Bank Statement, 
 DOCUMENT CONTENT:
 {raw_text[:12000]}
 """
-        raw_summary = await self.call_llm_api(prompt_summary)
+        raw_summary = await self.call_llm_api(prompt_summary, stage_name=f"GraphRAG: Document Summary", case_id=case_id, notes=f"File: {file_name}")
         if not raw_summary or raw_summary == "{}":
             # Fallback if LLM fails or is unconfigured
             raw_summary = f"Automatic summary of {file_name}. Extracted character count: {len(raw_text)}."
@@ -144,7 +165,7 @@ DOCUMENT CONTENT:
         TEXT SUMMARY:
         {raw_summary}
         """
-        graph_json_str = await self.call_llm_api(prompt_graph)
+        graph_json_str = await self.call_llm_api(prompt_graph, stage_name=f"GraphRAG: Knowledge Graph Extraction", case_id=case_id, notes=f"File: {file_name}")
         
         # Parse JSON safely
         graph_data = {"nodes": [], "edges": []}

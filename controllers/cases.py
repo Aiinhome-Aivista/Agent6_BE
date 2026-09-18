@@ -365,6 +365,14 @@ async def upload_documents(case_id: int, files: list[UploadFile] = File(...), cu
             # Non-fatal — log and continue
             print(f"[MAIL WARNING] Initial notification failed for case_id={case_id}: {mail_err}")
 
+        # ── Print Grand Summary Table to Terminal and Generate Markdown Report ──
+        try:
+            from utils.llm_tracker import llm_tracker
+            llm_tracker.print_process_summary()
+            llm_tracker.export_markdown_report()
+        except Exception as tracker_err:
+            print(f"[LLM Tracker Error] {tracker_err}")
+
     except Exception as e:
         import traceback
         print(f"[RISK ERROR] {traceback.format_exc()}")
@@ -484,12 +492,31 @@ Chat History:
         kwargs = {"api_key": MISTRAL_API_KEY, "timeout": 300}
         if os.getenv("MISTRAL_MODE", "Local") == "Local":
             kwargs["endpoint"] = os.getenv("MISTRAL_LOCAL_URL")
-        client = MistralClient(**kwargs)
+        import time
+        t0 = time.time()
         response = client.chat(
             model=MISTRAL_MODEL,
             messages=[ChatMessage(role="user", content=prompt)],
             temperature=0.3
         )
+        latency = time.time() - t0
+
+        try:
+            if hasattr(response, "usage") and response.usage:
+                from utils.llm_tracker import llm_tracker
+                llm_tracker.record_call(
+                    stage_name="Copilot: Underwriter RAG Chat",
+                    model=MISTRAL_MODEL,
+                    prompt_tokens=response.usage.prompt_tokens,
+                    completion_tokens=response.usage.completion_tokens,
+                    total_tokens=response.usage.total_tokens,
+                    latency_seconds=latency,
+                    case_id=case_id,
+                    notes=f"User Query: {request.message[:40]}..."
+                )
+        except Exception as track_err:
+            print(f"[Tracker Error] {track_err}")
+
         reply = response.choices[0].message.content
         return {"response": reply}
     except Exception as e:

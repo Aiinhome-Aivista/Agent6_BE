@@ -142,9 +142,10 @@ def extract_details_with_python(text: str, policy_type: str = "Unknown Policy Ty
         }
     }
 
-def detect_target_policy(raw_text: str) -> dict:
+def detect_target_policy(raw_text: str, case_id: int = None) -> dict:
     import json
     import os
+    import time
     api_key = os.getenv("MISTRAL_API_KEY")
     if not api_key or api_key == "your_mistral_key_here": return {"company_name": None, "product_name": None}
     try:
@@ -156,12 +157,32 @@ def detect_target_policy(raw_text: str) -> dict:
         client = MistralClient(**kwargs)
         prompt = f"Extract the target Insurance Company Name and Product/Policy Name from the applicant's text. Return ONLY a JSON object with 'company_name' and 'product_name'. If not explicitly mentioned, return null for that field.\n\nTEXT: {raw_text[:10000]}"
         MISTRAL_MODEL = os.getenv("MISTRAL_LOCAL_MODEL") if os.getenv("MISTRAL_MODE", "Local") == "Local" else os.getenv("MISTRAL_MODEL")
+        t0 = time.time()
         resp = client.chat(
             model=MISTRAL_MODEL,
             messages=[ChatMessage(role="user", content=prompt)],
             response_format={"type": "json_object"},
             temperature=0.1
         )
+        latency = time.time() - t0
+
+        # Log & Track Tokens
+        try:
+            if hasattr(resp, "usage") and resp.usage:
+                from utils.llm_tracker import llm_tracker
+                llm_tracker.record_call(
+                    stage_name="Risk Engine: Policy Target Detection",
+                    model=MISTRAL_MODEL,
+                    prompt_tokens=resp.usage.prompt_tokens,
+                    completion_tokens=resp.usage.completion_tokens,
+                    total_tokens=resp.usage.total_tokens,
+                    latency_seconds=latency,
+                    case_id=case_id,
+                    notes="Extract target insurer & product name"
+                )
+        except Exception as track_err:
+            print(f"[Tracker Error] {track_err}")
+
         return json.loads(resp.choices[0].message.content)
     except Exception as e:
         print(f"[LLM] Target policy detection error: {e}")
@@ -180,7 +201,7 @@ def check_fraud_in_arango(case_id: int) -> bool:
         print(f"[Fraud Check Error] {e}")
         return False
 
-def _call_llm(context_summary: str, kb_context: str = "", application_type: str = "Existing Claim", config_json: str = "[]") -> dict:
+def _call_llm(context_summary: str, kb_context: str = "", application_type: str = "Existing Claim", config_json: str = "[]", case_id: int = None) -> dict:
     default_resp = {
         "risk_score": 0,
         "risk_level": "UNKNOWN",
@@ -321,12 +342,33 @@ APPLICANT DATA ({application_type})
 """
         MISTRAL_MODEL = os.getenv("MISTRAL_LOCAL_MODEL") if os.getenv("MISTRAL_MODE", "Local") == "Local" else os.getenv("MISTRAL_MODEL")
         from mistralai.models.chat_completion import ChatMessage
+        import time
+        t0 = time.time()
         response = client.chat(
             model=MISTRAL_MODEL,
             messages=[ChatMessage(role="user", content=prompt)],
             response_format={"type": "json_object"},
             temperature=0.1
         )
+        latency = time.time() - t0
+
+        # Log & Track Tokens
+        try:
+            if hasattr(response, "usage") and response.usage:
+                from utils.llm_tracker import llm_tracker
+                llm_tracker.record_call(
+                    stage_name="Agent 4: Underwriting Risk & Decision Engine",
+                    model=MISTRAL_MODEL,
+                    prompt_tokens=response.usage.prompt_tokens,
+                    completion_tokens=response.usage.completion_tokens,
+                    total_tokens=response.usage.total_tokens,
+                    latency_seconds=latency,
+                    case_id=case_id,
+                    notes=f"Risk Assessment ({application_type})"
+                )
+        except Exception as track_err:
+            print(f"[Tracker Error] {track_err}")
+
         import json
         raw = response.choices[0].message.content
         return json.loads(raw)
@@ -543,7 +585,7 @@ def analyse_risk(case_id: int) -> dict:
     product_type = case_rec[0].get("product_type", "Standard") if case_rec else "Standard"
     application_type = case_rec[0].get("application_type", "Existing Claim") if case_rec else "Existing Claim"
         
-    detected = detect_target_policy(raw_text)
+    detected = detect_target_policy(raw_text, case_id=case_id)
     company_name = detected.get("company_name")
     product_name = detected.get("product_name")
     
@@ -574,7 +616,7 @@ def analyse_risk(case_id: int) -> dict:
         print(f"[Config Fetch Error] {e}")
         config_json = "[]"
 
-    llm_result = _call_llm(context_summary, kb_context, application_type, config_json)
+    llm_result = _call_llm(context_summary, kb_context, application_type, config_json, case_id=case_id)
     
     fraud_detected = check_fraud_in_arango(case_id)
 
